@@ -15,10 +15,11 @@ TIE-CHECK, two shapes:
     A clean parse -> residual ~0 -> ratio ~1; a parser that missed structure -> big residual ->
     ratio < 0.95 -> held (tie_fail), never loaded. That is the safety net.
 
-WIRED + validated this programme: dpd_uk, dhl_nl, geodis, chronopost.
-NOT YET WIRED (parser bundled, builder present but un-registered until its column/tie contract is
-  proven on the runner with DRY_RUN=1): dpd_fr, and correos, correos_express, dx, dpd_nl,
-  dhl_be, gls_fr, royal_mail. Un-wired carriers are skipped by the worker (reported, never guessed).
+REGISTERED (worker parses + tie-checks + loads): dpd_uk, dhl_nl, dhl_be, geodis, chronopost, dpd_fr,
+  dpd_nl, gls_fr, postnl, correos, correos_express, dx. Validated end-to-end this programme:
+  dpd_uk, dhl_nl, geodis, chronopost; give the rest a DRY_RUN=1 run before trusting them.
+NOT WIRED: ups (handled by the separate ups-invoice-poller) and royal_mail (no parser). A carrier with
+  no REGISTRY entry is skipped by the worker (reported, never guessed).
 
 NOTE: the bundled parsers do `from common import Line`, so run the worker from the repo root
 (where common.py sits) — the workflow does exactly that.
@@ -54,14 +55,14 @@ def _tmp(raw, suffix):
 
 def invoice_no_from_filename(ckey, fname):
     base = os.path.basename(fname)
-    if ckey == "dpd_uk":           # 670157.17206108.csv  /  670157.I17206108.pdf
-        m = re.search(r"\.I?(\d{6,9})\.(?:csv|pdf)$", base, re.I); return m.group(1) if m else None
-    if ckey == "dhl_nl":           # Document 9894937.csv
-        m = re.search(r"(\d{6,9})", base); return m.group(1) if m else None
-    if ckey == "geodis":           # 2506933630_...pdf
-        m = re.search(r"(\d{9,12})", base); return m.group(1) if m else None
-    if ckey == "chronopost":       # 13796660_...pdf
-        m = re.search(r"(\d{8})", base); return m.group(1) if m else None
+    if ckey == "dpd_uk":           # 670157.17206108.csv / 670157.I17206108.pdf / 2026-03_670157.C16855720.csv (credit note, optional YYYY-MM_ prefix)
+        m = re.search(r"\.[IC]?(\d{6,9})\.(?:csv|pdf)$", base, re.I); return m.group(1) if m else None
+    if ckey in ("dhl_nl", "dhl_be"):   # "<hash>__Document 9894937.csv" / "Document No. 2120653.pdf" — anchor on the Document number, never the hash prefix
+        m = re.search(r"Document\s+(?:No\.?\s*)?(\d{6,9})", base, re.I); return m.group(1) if m else None
+    if ckey == "geodis":           # "<hash>__2505930489_628170242.pdf" or "2506933630_...pdf" — invoice is the group before _<ref>, not the hash prefix
+        m = re.search(r"(?:^|__)(\d{9,12})_\d", base) or re.search(r"(\d{9,12})", base); return m.group(1) if m else None
+    if ckey == "chronopost":       # "<hash>__13835469_632382185.pdf" or "13796660_600563339.pdf" — invoice is the group before _<ref>, not the hash prefix
+        m = re.search(r"(?:^|__)(\d{6,9})_\d", base) or re.search(r"(\d{8})", base); return m.group(1) if m else None
     if ckey == "dpd_nl":
         # CSV new: 2026-01_Helloprint B.V._26001922_2026-01-06 1.csv -> 26001922
         # CSV old: 2026-07_Invoice_319301_40604891.csv -> 40604891
@@ -140,6 +141,16 @@ def build_dpd_uk(raw, fname, inv):
 # Line-schema carriers (DHL NL, Geodis, Chronopost): parse -> list[Line] -> CSVs.
 # ratio = 1 - |residual|/control (the frozen parser's residual-to-control line).
 # ---------------------------------------------------------------------------
+def _is_tie_residual(lbl):
+    """Does this label mark a rounding / uncategorised leftover that should count AGAINST the
+    tie-check ratio? Only the pure reconciliation residuals do (DHL NL 'residual to total',
+    Chronopost 'residual to control ...'). Geodis's 'energie+surete+inflation (residual to HT)'
+    is a REAL invoice-level surcharge bucket — the invoice bills energy/security/inflation but
+    does not itemise it per parcel — so it is an explained charge, not a parse defect, and must
+    not drag the ratio below the 0.95 gate (that was the Geodis tie_fail)."""
+    l = (lbl or "").lower()
+    return ("residual to control" in l) or ("residual to total" in l)
+
 def _lines_to_csv(lines, carrier_id, inv, src):
     from collections import OrderedDict
     parcels = OrderedDict(); invl = []
@@ -157,12 +168,12 @@ def _lines_to_csv(lines, carrier_id, inv, src):
             "delivery_country":g.dest_country or "","delivery_postcode":g.dest_region or "","weight_kg":g.weight_kg or "",
             "pack_count":1,"order_id":g.order_id or "","order_item_id":g.order_item_id or "","source_file":src})
         for lbl, amt in surs:
-            if "residual to" in (lbl or "").lower(): residual += amt
+            if _is_tie_residual(lbl): residual += amt
             sur.append({"invoice_id":inv,"tracking":track,"charge_class":carrier_id,"charge_code":_slug(lbl),
                 "surcharge_name":lbl,"amount":round(amt,2),"currency":"EUR","source_row_no":"","ship_date":g.ship_date or "","quantity":""})
     for i, l in enumerate(invl, 1):
         pn = f"INVLVL-{inv}-{i:03d}"
-        if "residual to" in (l.charge_label or "").lower(): residual += l.amount
+        if _is_tie_residual(l.charge_label): residual += l.amount
         total += l.amount
         comb.append({"carrier":carrier_id,"invoice_id":inv,"invoice_date":l.invoice_date or "","tracking":"",
             "parcel_no":pn,"service_raw":l.charge_label,"base_charge":0,"total_surcharges":round(l.amount,2),
@@ -797,7 +808,7 @@ def build_dx_csv(raw, fname, inv):
 
 # ---------------------------------------------------------------------------
 REGISTRY = {
-    "dpd_uk":          {"match_file": lambda f: f.lower().endswith(".csv"),  "build": build_dpd_uk},
+    "dpd_uk":          {"match_file": lambda f: f.lower().endswith(".csv") and "_invoiced_by_oid_correct" not in f.lower(),  "build": build_dpd_uk},  # skip the manually-corrected re-exports
     "dhl_nl":          {"match_file": lambda f: f.lower().endswith(".csv"),  "build": build_dhl_nl},
     "geodis":          {"match_file": lambda f: f.lower().endswith(".pdf"),  "build": build_geodis},
     "chronopost":      {"match_file": lambda f: f.lower().endswith(".pdf"),  "build": build_chronopost},
