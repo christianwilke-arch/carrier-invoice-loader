@@ -15,10 +15,11 @@ TIE-CHECK, two shapes:
     A clean parse -> residual ~0 -> ratio ~1; a parser that missed structure -> big residual ->
     ratio < 0.95 -> held (tie_fail), never loaded. That is the safety net.
 
-WIRED + validated this programme: dpd_uk, dhl_nl, geodis, chronopost.
-NOT YET WIRED (parser bundled, builder present but un-registered until its column/tie contract is
-  proven on the runner with DRY_RUN=1): dpd_fr, and correos, correos_express, dx, dpd_nl,
-  dhl_be, gls_fr, royal_mail. Un-wired carriers are skipped by the worker (reported, never guessed).
+REGISTERED (worker parses + tie-checks + loads): dpd_uk, dhl_nl, dhl_be, geodis, chronopost, dpd_fr,
+  dpd_nl, gls_fr, postnl, correos, correos_express, dx. Validated end-to-end this programme:
+  dpd_uk, dhl_nl, geodis, chronopost; give the rest a DRY_RUN=1 run before trusting them.
+NOT WIRED: ups (handled by the separate ups-invoice-poller) and royal_mail (no parser). A carrier with
+  no REGISTRY entry is skipped by the worker (reported, never guessed).
 
 NOTE: the bundled parsers do `from common import Line`, so run the worker from the repo root
 (where common.py sits) — the workflow does exactly that.

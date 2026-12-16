@@ -25,30 +25,49 @@ Exit code is non-zero if anything failed to tie/parse/load, so a bad run is visi
 
 ## Carriers wired now
 
+All of these are registered in `carrier_registry.py` `REGISTRY`, so the worker parses, tie-checks and
+loads them. Native currency is kept at parse time (GBP for DPD UK and DX); the dashboard converts on read.
+
 | carrier_key | format | tie-check |
 |---|---|---|
 | dpd_uk | CSV | sum(parcel charges) / Nett control |
 | dhl_nl | CSV | 1 − \|residual\|/control |
+| dhl_be | PDF | parsed / TE BETALEN BEDRAG (net) |
 | geodis | PDF | 1 − \|residual\|/control |
 | chronopost | PDF | 1 − \|residual\|/control |
+| dpd_fr | xlsx | parsed / control_total_ht |
+| dpd_nl | CSV | ties by construction (Σ Total amount) |
+| gls_fr | CSV (BCF) | ties by construction (component Σ) |
+| postnl | CSV | ties by construction (Σ NET_VALUE) |
+| correos | txt | Σ prorated net / net total |
+| correos_express | xlsx | ties to NETO by construction |
+| dx | PDF or CSV | ties by construction (Σ consignment) |
 
-Not yet wired (parser bundled, builder present for dpd_fr, un-registered until proven on the runner):
-`dpd_fr, correos, correos_express, dx, dpd_nl, dhl_be, gls_fr, royal_mail`. See `carrier_registry.py`.
-Un-wired carriers are reported and skipped — never guessed.
+Invoice numbers come from the filename (`invoice_no_from_filename`), except where the number lives
+inside the file (correos_express, dpd_nl, dpd_fr, gls_fr, postnl, dx) and the builder returns it. DHL
+NL/BE and the newer Geodis/Chronopost files carry a hash prefix in the stored filename, so those
+extractors anchor on the real token (`Document <n>`, or the number before `_<ref>`), never the hash.
+
+Validation maturity varies — give a newly registered carrier an Actions run with `dry_run=1` before
+trusting it. Validated end-to-end this programme: dpd_uk, dhl_nl, geodis, chronopost.
+
+Not wired: `ups` (handled by the separate `ups-invoice-poller`) and `royal_mail` (no parser yet). A
+carrier with no `REGISTRY` entry is reported and skipped — never guessed.
 
 ## Setup (Christian — one time)
 
 Claude has no push access to GitHub, so add this package to a repo yourself (same account as
 `christianwilke-arch/ups-invoice-poller`).
 
-1. Create a repo, e.g. `carrier-invoice-loader`, and drop in all files from this folder
-   (keep the `parsers/` folder, `common.py`, `worker.py`, `carrier_registry.py`, `requirements.txt`,
-   and `.github/workflows/carrier-loader.yml`).
-2. Repo → Settings → Secrets and variables → Actions → add three secrets:
-   - `SUPABASE_URL` = `https://djmbiqzwkwlhkxjporww.supabase.co`
-   - `SUPABASE_SERVICE_ROLE_KEY` = the service role key (Supabase → Project Settings → API)
+1. Create a repo, drop in all files from this folder (the `parsers/` folder, `common.py`, `worker.py`,
+   `carrier_registry.py`, `requirements.txt`, and `.github/workflows/carrier-loader.yml`).
+2. Repo → Settings → Secrets and variables → Actions → add **one** secret:
    - `HUB_CRON_SECRET` = the value of `public.get_cron_secret()`
 3. Actions tab → enable workflows.
+
+Only one secret is needed. Discovery, download and load all go through cron-secret-gated edge
+functions (`loader-feed` for list/download, `ingest-combined-inline` for load), so the Supabase
+service role key never leaves Supabase. `SUPABASE_URL` defaults to the Hub project in `worker.py`.
 
 ## First run — validate before trusting it
 
