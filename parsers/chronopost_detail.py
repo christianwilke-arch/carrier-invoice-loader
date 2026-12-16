@@ -38,8 +38,14 @@ OBS_MAP = {
 def parse(path, carrier="chronopost"):
     text = pdf_to_text(path) if path.lower().endswith(".pdf") else open(path, encoding="utf-8", errors="replace").read()
     rows = text.splitlines()
-    inv = (re.search(r'(?:FACTURE|Avoir)\s*N?[°o]?\s*[:\s]*([0-9]{6,})', text) or [None, None])[1] \
-          or re.search(r'(\d{8})', os.path.basename(path)).group(1)
+    # Nov-2026 format changed the header to mixed case: "Compte 25843703 Facture 13835469 Date ..."
+    # (was all-caps "FACTURE N°"), so match case-insensitively. The loader hands this parser a
+    # tempfile path with no invoice digits, so the filename fallback must never .group() on None —
+    # when neither source yields a number, return None and let the caller (build_chronopost) fill it.
+    inv = (re.search(r'(?:Facture|Avoir)\s*N?[°o]?\s*[:\s]*([0-9]{6,})', text, re.I) or [None, None])[1]
+    if not inv:
+        fm = re.search(r'(\d{6,9})', os.path.basename(path))
+        inv = fm.group(1) if fm else None
     md = DATE.search(text)
     invd = f"{md.group(3)}-{md.group(2)}-{md.group(1)}" if md else None
     ctrl = NETAPAYER.search(text)
