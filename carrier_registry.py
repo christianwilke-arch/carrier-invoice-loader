@@ -133,6 +133,19 @@ def build_dpd_uk(raw, fname, inv):
                 sur.append({"invoice_id":inv,"tracking":pn,"charge_class":"dpduk","charge_code":_slug(hdr[c]),
                     "surcharge_name":hdr[c],"amount":round(v,2),"currency":"GBP",
                     "source_row_no":idx,"ship_date":d,"quantity":""})
+    if not comb and nett:
+        # Summary-only DPD UK credit/adjustment note (e.g. a "Commercial Decision"
+        # miscellaneous credit like 17224259) has a Nett Invoice Value but NO dated
+        # parcel rows, so the loop above parses nothing and the run fails tie_fail.
+        # Load the whole amount as one unreconciled adjustment line so it ties to the
+        # Nett Invoice Value. Loads positive, consistent with the parcel-level credit
+        # notes (16855720/17054863/17148440) — this loader does not sign-encode credits.
+        # No order_item_id/tracking exists on a miscellaneous credit to reconcile against.
+        comb.append({"carrier":"dpduk","invoice_id":inv,"invoice_date":inv_date,"tracking":"","parcel_no":inv,
+            "service_raw":"ADJUSTMENT","base_charge":round(nett,2),"total_surcharges":0.0,
+            "total_line_amount":round(nett,2),"currency":"GBP","delivery_country":"","delivery_postcode":"",
+            "weight_kg":"","pack_count":1,"order_id":"","order_item_id":"","source_file":os.path.basename(fname)})
+        parcel_gbp = nett; eur_total = nett
     ratio = (parcel_gbp / nett) if nett else 0.0
     return {"combined": _csv(COMBINED_COLS, comb), "surcharge": _csv(SURCH_COLS, sur),
             "control": round(nett or 0, 2), "parsed": round(eur_total, 2), "lines": len(comb), "ratio": ratio}
@@ -816,7 +829,7 @@ REGISTRY = {
     "dpd_nl":          {"match_file": lambda f: f.lower().endswith(".csv") and "_invoice_319301_" not in f.lower(), "build": build_dpd_nl_csv},  # exclude customs/VAT returns
     "dpd_fr":          {"match_file": lambda f: f.lower().endswith((".xlsx",".xls")), "build": build_dpd_fr},
     "gls_fr":          {"match_file": lambda f: f.upper().startswith("BCF") and f.lower().endswith(".csv"), "build": build_gls},
-    "postnl":          {"match_file": lambda f: f.lower().endswith(".csv"), "build": build_postnl},
+    "postnl":          {"match_file": lambda f: f.lower().endswith(".csv") and "_invoiced_by_oid_correct" not in f.lower(), "build": build_postnl},  # skip the manually-corrected re-exports
     "correos":         {"match_file": lambda f: f.lower().endswith(".txt"), "build": build_correos},
     "dhl_be":          {"match_file": lambda f: f.lower().endswith(".pdf"), "build": build_dhl_be},
     "dx":              {"match_file": lambda f: f.lower().endswith((".pdf",".csv")), "build": build_dx},
