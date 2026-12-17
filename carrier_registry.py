@@ -141,7 +141,13 @@ def build_dpd_uk(raw, fname, inv):
         # Nett Invoice Value. Loads positive, consistent with the parcel-level credit
         # notes (16855720/17054863/17148440) — this loader does not sign-encode credits.
         # No order_item_id/tracking exists on a miscellaneous credit to reconcile against.
-        comb.append({"carrier":"dpduk","invoice_id":inv,"invoice_date":inv_date,"tracking":"","parcel_no":inv,
+        # These notes carry no parcel date; use a YYYY-MM_ filename prefix if present,
+        # else the load date, so the Hub gets a valid invoice_date (ingest rejects blank).
+        adj_date = inv_date
+        if not adj_date:
+            md = re.search(r"(20\d{2})-(\d{2})_", os.path.basename(fname))
+            adj_date = f"{md.group(1)}-{md.group(2)}-01" if md else datetime.date.today().isoformat()
+        comb.append({"carrier":"dpduk","invoice_id":inv,"invoice_date":adj_date,"tracking":"","parcel_no":inv,
             "service_raw":"ADJUSTMENT","base_charge":round(nett,2),"total_surcharges":0.0,
             "total_line_amount":round(nett,2),"currency":"GBP","delivery_country":"","delivery_postcode":"",
             "weight_kg":"","pack_count":1,"order_id":"","order_item_id":"","source_file":os.path.basename(fname)})
